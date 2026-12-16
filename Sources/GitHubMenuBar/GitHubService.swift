@@ -1,486 +1,326 @@
 import Foundation
-import os
 
-/// Service layer for interacting with the GitHub CLI (`gh`).
+/// The filters one refresh applies.
 ///
-/// This service uses the `gh` CLI tool via shell commands instead of direct API calls.
-/// Benefits of this approach:
-/// - No need to manage GitHub tokens (gh handles authentication)
-/// - Users already familiar with gh CLI for their workflow
-/// - Simpler implementation without API client dependencies
+/// `AppSettings` builds this on the main actor and `GitHubService` receives it as a value,
+/// so a fetch never reads shared settings while it runs.
+struct PRFilters: Equatable, Sendable {
+    /// A list of names to include only (whitelist) or to exclude (blacklist).
+    struct NameFilter: Equatable, Sendable {
+        let mode: FilterMode
+        let names: Set<String>
+    }
+
+    var statuses: Set<PRStatus>
+    var reviewDecisions: Set<ReviewDecision>
+    var repositories: NameFilter?
+    var authors: NameFilter?
+}
+
+/// Fetches the pull requests that are waiting on the user's review.
 ///
-/// Thread safety: This class is marked as `Sendable` to be safely used from async contexts.
-/// It's stateless (singleton pattern with no mutable state), making it inherently thread-safe.
+/// A refresh is one GraphQL request to GitHub, made by the app itself. The request carries one
+/// search per enabled status, so each status still gets its own 50 results. The token comes from
+/// the GitHub CLI (see `GitHubCLI`); the app does not launch `gh` on a normal refresh.
+///
+/// Thread safety: the service holds no mutable state, so it is safe to use from any task.
 final class GitHubService: Sendable {
     /// Shared singleton instance
     static let shared = GitHubService()
 
-    /// Logger for GitHubService operations
-    private let logger = Logger(subsystem: "com.githubmenubar.app", category: "GitHubService")
+    /// Sends one HTTP request. Replaced in tests.
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
-    /// Static logger for initialization-time operations
-    private static let initLogger = Logger(subsystem: "com.githubmenubar.app", category: "GitHubService.init")
+    /// Returns the credentials to use. Called with `forceRefresh: true` after GitHub rejects a token.
+    typealias CredentialsProvider = @Sendable (_ forceRefresh: Bool) async throws -> GitHubCredentials
 
-    /// Cached shell environment loaded once at initialization
-    /// This avoids the performance overhead of spawning a shell multiple times
-    private let cachedEnvironment: [String: String]
+    /// The most pull requests one search returns and the most the menu shows.
+    private static let resultLimit = 50
 
-    private init() {
-        // Load shell environment once at initialization
-        self.cachedEnvironment = Self.loadShellEnvironment()
+    private let transport: Transport
+    private let credentials: CredentialsProvider
+
+    init(
+        transport: @escaping Transport = GitHubService.urlSessionTransport,
+        credentials: @escaping CredentialsProvider = { try await GitHubCLI.shared.credentials(forceRefresh: $0) }
+    ) {
+        self.transport = transport
+        self.credentials = credentials
     }
 
-    /// Loads the user's shell environment to get the correct PATH.
-    /// This is necessary because macOS GUI apps don't inherit the user's shell PATH by default.
+    // MARK: - Fetching
+
+    /// Fetches the pull requests where the current user has been requested as a reviewer.
     ///
-    /// - Returns: Dictionary of environment variables from the user's shell
-    private static func loadShellEnvironment() -> [String: String] {
-        // Get the user's actual shell (e.g., /bin/bash, /bin/zsh, /usr/local/bin/fish)
-        let userShell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+    /// - Returns: Up to 50 pull requests, newest first, and whether GitHub has more than are shown
+    /// - Throws: `AppError` if gh is missing or logged out, GitHub cannot be reached, or GitHub
+    ///   returns an error or a response the app cannot read
+    /// - Throws: `CancellationError` if the task is cancelled
+    func fetchReviewRequests(filters: PRFilters) async throws -> (pullRequests: [PullRequest], hasMore: Bool) {
+        let searches = Self.searchQueries(for: filters)
+        if searches.isEmpty {
+            return (pullRequests: [], hasMore: false)
+        }
 
-        initLogger.debug("Loading shell environment from: \(userShell)")
-        initLogger.debug("Current PATH before loading: \(ProcessInfo.processInfo.environment["PATH"] ?? "none")")
+        var (data, response) = try await send(searches, with: try await credentials(false))
+        if response.statusCode == 401 {
+            // The cached token was revoked or replaced. Ask gh for the current one and try once more.
+            (data, response) = try await send(searches, with: try await credentials(true))
+            if response.statusCode == 401 {
+                throw AppError.ghNotAuthenticated
+            }
+        }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: userShell)
+        guard response.statusCode == 200 else {
+            throw AppError.apiError(Self.failureMessage(status: response.statusCode, body: data))
+        }
+        return try Self.reviewRequests(fromResponse: data, including: filters.reviewDecisions)
+    }
 
-        // Run an interactive login shell to source all profile files, then print the environment
-        // -i: interactive (sources rc files like .zshrc)
-        // -l: login (sources profile files like .zprofile)
-        // -c: command to execute
-        process.arguments = ["-i", "-l", "-c", "env"]
+    private func send(_ searches: [String], with credentials: GitHubCredentials) async throws -> (Data, HTTPURLResponse) {
+        guard let endpoint = credentials.graphQLEndpoint else {
+            throw AppError.commandFailed("'\(credentials.host)' is not a valid GitHub host")
+        }
 
-        let pipe = Pipe()
-        let errorPipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = errorPipe
+        var variables: [String: String] = [:]
+        for (index, search) in searches.enumerated() {
+            variables["q\(index)"] = search
+        }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("GitHubMenuBar", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "query": Self.graphQLDocument(searchCount: searches.count),
+            "variables": variables
+        ])
 
         do {
-            try process.run()
-            process.waitUntilExit()
-
-            if process.terminationStatus != 0 {
-                let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                let errorMessage = String(data: errorData, encoding: .utf8) ?? "unknown error"
-                initLogger.error("Shell loading failed with status \(process.terminationStatus): \(errorMessage)")
-                // Fallback to process environment if shell loading fails
-                return ProcessInfo.processInfo.environment
-            }
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let output = String(data: data, encoding: .utf8) else {
-                initLogger.error("Failed to decode shell output")
-                return ProcessInfo.processInfo.environment
-            }
-
-            // Parse the env output into a dictionary
-            var environment = ProcessInfo.processInfo.environment
-            for line in output.components(separatedBy: .newlines) {
-                guard let separatorIndex = line.firstIndex(of: "=") else { continue }
-                let key = String(line[..<separatorIndex])
-                let value = String(line[line.index(after: separatorIndex)...])
-                environment[key] = value
-            }
-
-            initLogger.debug("Loaded PATH from shell: \(environment["PATH"] ?? "none")")
-            return environment
-        } catch {
-            initLogger.error("Exception loading shell environment: \(error)")
-            // Fallback to process environment if anything fails
-            return ProcessInfo.processInfo.environment
+            return try await transport(request)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as URLError {
+            throw AppError.network(error.localizedDescription)
         }
     }
 
-    /// Checks if the GitHub CLI (`gh`) is installed on the system.
+    /// The default transport. The session keeps nothing on disk, and a request made while the
+    /// network is down (such as just after waking from sleep) waits for it to come back.
+    static let urlSessionTransport: Transport = { request in
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, httpResponse)
+    }
+
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.waitsForConnectivity = true
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 45
+        return URLSession(configuration: configuration)
+    }()
+
+    // MARK: - Building the request
+
+    /// The GitHub search strings for a set of filters, one per status combination.
     ///
-    /// - Throws: `AppError.ghNotInstalled` if gh is not found in PATH
-    func checkGHInstalled() async throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/which")
-        process.arguments = ["gh"]
-        process.environment = cachedEnvironment
+    /// Each status gets its own search so that every status can return up to 50 pull requests
+    /// instead of 50 mixed ones. A draft can be open, closed, or merged, so the draft searches
+    /// cover only the states that are also enabled, or open drafts when none are.
+    static func searchQueries(for filters: PRFilters) -> [String] {
+        let hasOpen = filters.statuses.contains(.open)
+        let hasDraft = filters.statuses.contains(.draft)
+        let hasMerged = filters.statuses.contains(.merged)
+        let hasClosed = filters.statuses.contains(.closed)
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
+        var stateFilters: [String] = []
+        if hasDraft {
+            var draftStates: [String] = []
+            if hasOpen { draftStates.append("is:open") }
+            if hasMerged { draftStates.append("is:merged") }
+            if hasClosed { draftStates.append("is:closed is:unmerged") }
+            if draftStates.isEmpty { draftStates.append("is:open") }
+            stateFilters += draftStates.map { "is:draft \($0)" }
+        }
+        if hasOpen { stateFilters.append("is:open draft:false") }
+        if hasMerged { stateFilters.append("is:merged") }
+        if hasClosed { stateFilters.append("is:closed is:unmerged") }
 
-        try process.run()
-        process.waitUntilExit()
+        let nameTerms = searchTerms("repo", filters.repositories) + searchTerms("author", filters.authors)
 
-        if process.terminationStatus != 0 {
-            throw AppError.ghNotInstalled
+        // Newest first, so that when a search has more than 50 matches the 50 returned are the
+        // same ones the menu would show.
+        return stateFilters.map { stateFilter in
+            (["type:pr", "review-requested:@me", stateFilter] + nameTerms + ["sort:created-desc"])
+                .joined(separator: " ")
         }
     }
 
-    /// Checks if the user is authenticated with GitHub via gh CLI.
-    ///
-    /// - Throws: `AppError.ghNotAuthenticated` if not logged in
-    func checkAuthentication() async throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["gh", "auth", "status"]
-        process.environment = cachedEnvironment
+    /// Several `repo:` or `author:` terms match any of them; negated terms exclude each of them.
+    private static func searchTerms(_ qualifier: String, _ filter: PRFilters.NameFilter?) -> [String] {
+        guard let filter else { return [] }
+        let prefix = filter.mode == .whitelist ? "" : "-"
+        return filter.names.sorted().map { "\(prefix)\(qualifier):\($0)" }
+    }
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+    /// One GraphQL document that runs `searchCount` searches, named `s0`, `s1`, and so on.
+    /// The search strings are passed as variables `$q0`, `$q1`, so they need no escaping.
+    static func graphQLDocument(searchCount: Int) -> String {
+        let indices = 0..<searchCount
+        let variables = indices.map { "$q\($0): String!" }.joined(separator: ", ")
+        let searches = indices
+            .map { "s\($0): search(query: $q\($0), type: ISSUE, first: \(resultLimit)) { ...Results }" }
+            .joined(separator: "\n  ")
 
-        try process.run()
-        process.waitUntilExit()
-
-        if process.terminationStatus != 0 {
-            throw AppError.ghNotAuthenticated
+        return """
+        query(\(variables)) {
+          \(searches)
         }
-    }
 
-    /// Result of a query including PRs and pagination info
-    struct QueryResult {
-        let pullRequests: [PullRequest]
-        let hasMore: Bool
-    }
-
-    /// Helper method to execute a GraphQL query
-    private func executeQuery(searchQuery: String) async throws -> QueryResult {
-        let graphqlQuery = """
-        {
-          search(query: "\(searchQuery)", type: ISSUE, first: 50) {
-            pageInfo {
-              hasNextPage
-            }
-            edges {
-              node {
-                ... on PullRequest {
-                  id
-                  number
-                  title
-                  url
-                  state
-                  isDraft
-                  reviewDecision
-                  createdAt
-                  repository {
-                    nameWithOwner
-                  }
-                  author {
-                    login
-                  }
-                  assignees(first: 10) {
-                    nodes {
-                      login
-                    }
-                  }
-                  comments {
-                    totalCount
-                  }
-                }
-              }
+        fragment Results on SearchResultItemConnection {
+          pageInfo { hasNextPage }
+          nodes {
+            ... on PullRequest {
+              id
+              number
+              title
+              url
+              state
+              isDraft
+              reviewDecision
+              createdAt
+              repository { nameWithOwner }
+              author { login }
+              assignees(first: 10) { nodes { login } }
+              comments { totalCount }
             }
           }
         }
         """
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["gh", "api", "graphql", "-f", "query=\(graphqlQuery)"]
-        process.environment = cachedEnvironment
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        try process.run()
-
-        // Check for cancellation before waiting
-        try Task.checkCancellation()
-
-        // Use withTaskCancellationHandler to terminate the process if task is cancelled
-        return try await withTaskCancellationHandler {
-            // Wait for process to complete
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                DispatchQueue.global().async {
-                    process.waitUntilExit()
-                    continuation.resume()
-                }
-            }
-
-            // Check again after process completes
-            try Task.checkCancellation()
-
-            if process.terminationStatus != 0 {
-                let errorData = pipe.fileHandleForReading.readDataToEndOfFile()
-                let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
-                throw AppError.commandFailed(errorMessage)
-            }
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-
-            // Parse GraphQL response
-            struct GraphQLResponse: Codable {
-                let data: SearchData
-
-                struct SearchData: Codable {
-                    let search: SearchResults
-                }
-
-                struct SearchResults: Codable {
-                    let pageInfo: PageInfo
-                    let edges: [Edge]
-                }
-
-                struct PageInfo: Codable {
-                    let hasNextPage: Bool
-                }
-
-                struct Edge: Codable {
-                    let node: Node
-                }
-
-                struct Node: Codable {
-                    let id: String
-                    let number: Int
-                    let title: String
-                    let url: String
-                    let state: String
-                    let isDraft: Bool
-                    let reviewDecision: String?
-                    let createdAt: String
-                    let repository: Repository
-                    let author: Author
-                    let assignees: Assignees
-                    let comments: Comments
-
-                    struct Repository: Codable {
-                        let nameWithOwner: String
-                    }
-
-                    struct Author: Codable {
-                        let login: String
-                    }
-
-                    struct Assignees: Codable {
-                        let nodes: [Assignee]
-                    }
-
-                    struct Assignee: Codable {
-                        let login: String
-                    }
-
-                    struct Comments: Codable {
-                        let totalCount: Int
-                    }
-                }
-            }
-
-            let decoder = JSONDecoder()
-            let response = try decoder.decode(GraphQLResponse.self, from: data)
-
-            // Convert GraphQL response to PullRequest models
-            let dateFormatter = ISO8601DateFormatter()
-            let pullRequests: [PullRequest] = response.data.search.edges.compactMap { edge in
-                guard let createdAt = dateFormatter.date(from: edge.node.createdAt) else {
-                    return nil
-                }
-
-                return PullRequest(
-                    id: edge.node.id,
-                    title: edge.node.title,
-                    url: edge.node.url,
-                    number: edge.node.number,
-                    repository: PullRequest.Repository(nameWithOwner: edge.node.repository.nameWithOwner),
-                    author: PullRequest.Author(login: edge.node.author.login),
-                    createdAt: createdAt,
-                    assignees: edge.node.assignees.nodes.map { PullRequest.Assignee(login: $0.login) },
-                    commentsCount: edge.node.comments.totalCount,
-                    isDraft: edge.node.isDraft,
-                    state: edge.node.state,
-                    reviewDecision: edge.node.reviewDecision
-                )
-            }
-
-            return QueryResult(
-                pullRequests: pullRequests,
-                hasMore: response.data.search.pageInfo.hasNextPage
-            )
-        } onCancel: {
-            // Terminate the process if the task is cancelled
-            if process.isRunning {
-                process.terminate()
-            }
-        }
     }
 
-    /// Fetches all pull requests where the current user has been requested as a reviewer.
-    ///
-    /// Uses GraphQL API via `gh api graphql` with a multi-query strategy:
-    /// - Makes separate queries for each status (draft, open, closed) to avoid 50-PR limit issues
-    /// - This ensures we get up to 50 PRs of each type instead of 50 total mixed PRs
-    ///
-    /// - Returns: A tuple containing an array of `PullRequest` objects and a `hasMore` flag
-    /// - Throws: `AppError` if gh is not installed, not authenticated, command fails, or JSON parsing fails
-    /// - Throws: `CancellationError` if the task is cancelled
-    func fetchReviewRequests() async throws -> (pullRequests: [PullRequest], hasMore: Bool) {
-        // First check if gh is installed and authenticated
-        try await checkGHInstalled()
-        try await checkAuthentication()
+    // MARK: - Reading the response
 
-        // Check for cancellation before starting queries
-        try Task.checkCancellation()
-
-        let included = await AppSettings.shared.includedStatuses
-        if included.isEmpty {
-            return (pullRequests: [], hasMore: false)
-        }
-
-        // Build filter strings for GraphQL query
-        var filterParts: [String] = []
-
-        // Add repository filters
-        if let repoFilter = await AppSettings.shared.activeRepositoryFilter,
-           let isWhitelist = await AppSettings.shared.isRepositoryWhitelist {
-            if isWhitelist {
-                // Whitelist: use multiple repo: terms (OR logic)
-                for repo in repoFilter {
-                    filterParts.append("repo:\(repo)")
-                }
-            } else {
-                // Blacklist: use negative repo: terms (AND logic)
-                for repo in repoFilter {
-                    filterParts.append("-repo:\(repo)")
-                }
-            }
-        }
-
-        // Add author filters
-        if let authorFilter = await AppSettings.shared.activeAuthorFilter,
-           let isWhitelist = await AppSettings.shared.isAuthorWhitelist {
-            if isWhitelist {
-                // Whitelist: use multiple author: terms (OR logic)
-                for author in authorFilter {
-                    filterParts.append("author:\(author)")
-                }
-            } else {
-                // Blacklist: use negative author: terms (AND logic)
-                for author in authorFilter {
-                    filterParts.append("-author:\(author)")
-                }
-            }
-        }
-
-        let baseFilters = filterParts.joined(separator: " ")
-
-        let hasOpen = included.contains(.open)
-        let hasDraft = included.contains(.draft)
-        let hasMerged = included.contains(.merged)
-        let hasClosed = included.contains(.closed)
-
-        var allPRs: [PullRequest] = []
-        var anyHasMore = false
-
-        // Strategy: Make separate queries for each status to avoid 50-PR limit issues
-        // This ensures we get up to 50 PRs of each type instead of 50 total mixed PRs
-
+    /// Combines the searches in a GraphQL response into the list the menu shows: without
+    /// duplicates, limited to the included review decisions, newest first, at most 50.
+    static func reviewRequests(
+        fromResponse data: Data,
+        including reviewDecisions: Set<ReviewDecision>
+    ) throws -> (pullRequests: [PullRequest], hasMore: Bool) {
+        let response: SearchResponse
         do {
-            if hasDraft {
-                // Query for drafts, but only in states that are also enabled
-                // A draft can be open, closed, or merged - we need to respect the other status filters
-                var draftStates: [String] = []
-                if hasOpen { draftStates.append("is:open") }
-                if hasMerged { draftStates.append("is:merged") }
-                if hasClosed { draftStates.append("is:closed is:unmerged") }
-
-                // If no other states are enabled, default to open drafts
-                // (since drafts are typically associated with open PRs)
-                if draftStates.isEmpty {
-                    draftStates.append("is:open")
-                }
-
-                for stateFilter in draftStates {
-                    let draftQuery = "type:pr review-requested:@me is:draft \(stateFilter) \(baseFilters)".trimmingCharacters(in: .whitespaces)
-                    let result = try await executeQuery(searchQuery: draftQuery)
-                    allPRs.append(contentsOf: result.pullRequests)
-                    anyHasMore = anyHasMore || result.hasMore
-                    logger.debug("Fetched \(result.pullRequests.count) draft PRs (\(stateFilter)), hasMore: \(result.hasMore)")
-
-                    // Check for cancellation between queries
-                    try Task.checkCancellation()
-                }
-            }
-
-            if hasOpen {
-                // Query for non-draft open PRs
-                let openQuery = "type:pr review-requested:@me is:open draft:false \(baseFilters)".trimmingCharacters(in: .whitespaces)
-                let result = try await executeQuery(searchQuery: openQuery)
-                allPRs.append(contentsOf: result.pullRequests)
-                anyHasMore = anyHasMore || result.hasMore
-                logger.debug("Fetched \(result.pullRequests.count) open non-draft PRs, hasMore: \(result.hasMore)")
-
-                // Check for cancellation between queries
-                try Task.checkCancellation()
-            }
-
-            if hasMerged {
-                // Query for merged PRs only
-                let mergedQuery = "type:pr review-requested:@me is:merged \(baseFilters)".trimmingCharacters(in: .whitespaces)
-                let result = try await executeQuery(searchQuery: mergedQuery)
-                allPRs.append(contentsOf: result.pullRequests)
-                anyHasMore = anyHasMore || result.hasMore
-                logger.debug("Fetched \(result.pullRequests.count) merged PRs, hasMore: \(result.hasMore)")
-
-                // Check for cancellation between queries
-                try Task.checkCancellation()
-            }
-
-            if hasClosed {
-                // Query for closed but not merged PRs
-                let closedQuery = "type:pr review-requested:@me is:closed is:unmerged \(baseFilters)".trimmingCharacters(in: .whitespaces)
-                let result = try await executeQuery(searchQuery: closedQuery)
-                allPRs.append(contentsOf: result.pullRequests)
-                anyHasMore = anyHasMore || result.hasMore
-                logger.debug("Fetched \(result.pullRequests.count) closed (unmerged) PRs, hasMore: \(result.hasMore)")
-
-                // Check for cancellation after final query
-                try Task.checkCancellation()
-            }
-
-            // Deduplicate by ID (in case a PR appears in multiple queries)
-            var seenIDs = Set<String>()
-            let deduplicated = allPRs.filter { pr in
-                if seenIDs.contains(pr.id) {
-                    return false
-                }
-                seenIDs.insert(pr.id)
-                return true
-            }
-
-            // Filter by review decision
-            let includedDecisions = await AppSettings.shared.includedReviewDecisions
-            let filteredByReview = deduplicated.filter { pr in
-                guard let decision = ReviewDecision(apiValue: pr.reviewDecision) else {
-                    return true  // Include PRs with unknown review decision
-                }
-                return includedDecisions.contains(decision)
-            }
-
-            // Sort by creation date (newest first) to maintain chronological order
-            // across all PR states (draft, open, closed, merged)
-            let sorted = filteredByReview.sorted { $0.createdAt > $1.createdAt }
-
-            // Limit to 50 PRs to avoid overwhelming the UI
-            // Since we make multiple API calls (one per status), we could get more than 50 total
-            let limited = Array(sorted.prefix(50))
-
-            // If we had more than 50 PRs after filtering, or any query had more results available,
-            // indicate that there are more PRs not being shown
-            let hasMoreResults = anyHasMore || sorted.count > 50
-
-            logger.debug("Total PRs after deduplication, review filtering, and sorting: \(sorted.count), limited to: \(limited.count), hasMore: \(hasMoreResults)")
-            return (pullRequests: limited, hasMore: hasMoreResults)
-        } catch is CancellationError {
-            // Propagate cancellation error up
-            throw CancellationError()
-        } catch let error as AppError {
-            throw error
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            response = try decoder.decode(SearchResponse.self, from: data)
         } catch {
             throw AppError.decodingError(error.localizedDescription)
+        }
+
+        if let message = response.errors?.first?.message {
+            throw AppError.apiError(message)
+        }
+        guard let searches = response.data else {
+            throw AppError.decodingError("The response from GitHub has no data.")
+        }
+
+        // A pull request can match more than one search, so keep the first copy of each.
+        var seenIDs = Set<String>()
+        var pullRequests: [PullRequest] = []
+        var anySearchHasMore = false
+        for name in searches.keys.sorted() {
+            guard let search = searches[name] else { continue }
+            anySearchHasMore = anySearchHasMore || search.pageInfo.hasNextPage
+            for pullRequest in search.nodes.compactMap({ $0?.pullRequest }) where seenIDs.insert(pullRequest.id).inserted {
+                pullRequests.append(pullRequest)
+            }
+        }
+
+        let included = pullRequests.filter { pullRequest in
+            guard let decision = ReviewDecision(apiValue: pullRequest.reviewDecision) else {
+                return true  // Include PRs with a review decision the app does not know
+            }
+            return reviewDecisions.contains(decision)
+        }
+        let sorted = included.sorted { $0.createdAt > $1.createdAt }
+
+        return (
+            pullRequests: Array(sorted.prefix(resultLimit)),
+            hasMore: anySearchHasMore || sorted.count > resultLimit
+        )
+    }
+
+    /// Describes a response that is not HTTP 200, using GitHub's own message when it sent one.
+    private static func failureMessage(status: Int, body: Data) -> String {
+        struct Failure: Decodable { let message: String }
+        if let failure = try? JSONDecoder().decode(Failure.self, from: body) {
+            return "HTTP \(status): \(failure.message)"
+        }
+        return "HTTP \(status)"
+    }
+
+    private struct SearchResponse: Decodable {
+        let data: [String: Search]?
+        let errors: [APIError]?
+
+        struct APIError: Decodable {
+            let message: String
+        }
+
+        struct Search: Decodable {
+            let pageInfo: PageInfo
+            let nodes: [Node?]
+        }
+
+        struct PageInfo: Decodable {
+            let hasNextPage: Bool
+        }
+
+        /// One search result. GitHub returns an empty object for a result that is not a pull request.
+        struct Node: Decodable {
+            let pullRequest: PullRequest?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, number, title, url, state, isDraft, reviewDecision, createdAt
+                case repository, author, assignees, comments
+            }
+
+            private struct Assignees: Decodable {
+                let nodes: [PullRequest.Assignee]
+            }
+
+            private struct Comments: Decodable {
+                let totalCount: Int
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                guard container.contains(.id) else {
+                    pullRequest = nil
+                    return
+                }
+
+                pullRequest = PullRequest(
+                    id: try container.decode(String.self, forKey: .id),
+                    title: try container.decode(String.self, forKey: .title),
+                    url: try container.decode(String.self, forKey: .url),
+                    number: try container.decode(Int.self, forKey: .number),
+                    repository: try container.decode(PullRequest.Repository.self, forKey: .repository),
+                    // GitHub's schema allows a missing author, which is how it represents a deleted
+                    // account. GitHub's own pages show such a user as "ghost".
+                    author: try container.decodeIfPresent(PullRequest.Author.self, forKey: .author)
+                        ?? PullRequest.Author(login: "ghost"),
+                    createdAt: try container.decode(Date.self, forKey: .createdAt),
+                    assignees: try container.decode(Assignees.self, forKey: .assignees).nodes,
+                    commentsCount: try container.decode(Comments.self, forKey: .comments).totalCount,
+                    isDraft: try container.decode(Bool.self, forKey: .isDraft),
+                    state: try container.decode(String.self, forKey: .state),
+                    reviewDecision: try container.decodeIfPresent(String.self, forKey: .reviewDecision)
+                )
+            }
         }
     }
 }

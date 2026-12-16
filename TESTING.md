@@ -51,6 +51,7 @@ Tests/
 └── GitHubMenuBarTests/
     ├── ModelsTests.swift           # Tests for Models, enums, data structures
     ├── AppSettingsTests.swift      # Tests for settings and persistence
+    ├── GitHubServiceTests.swift    # Tests for fetching review requests from GitHub
     └── IntegrationTests.swift      # Tests for filtering and data flow
 
 scripts/
@@ -59,7 +60,7 @@ scripts/
 
 ## What's Tested
 
-### Swift Unit Tests (38 tests)
+### Swift Unit Tests (57 tests)
 
 #### ModelsTests (8 tests)
 - ✅ PRStatus enum display names and all cases
@@ -76,6 +77,17 @@ scripts/
 - ✅ Author filtering (whitelist/blacklist)
 - ✅ Profile snapshot creation and application
 - ✅ Settings persistence through UserDefaults
+
+#### GitHubServiceTests (19 tests)
+- ✅ The GitHub searches each combination of filters produces
+- ✅ A refresh is one request that carries every search
+- ✅ Turning a response into the menu's list (no duplicates, newest first, review decision filter)
+- ✅ A pull request whose author deleted their account
+- ✅ A rejected token is read from `gh` again and the request retried once
+- ✅ Offline, GitHub API errors, and unreadable responses each report their own error
+- ✅ Choosing the GitHub host the way `gh` does
+
+These tests run the real fetch code. The network and `gh` are replaced by stand-ins that return recorded responses, so no test reaches GitHub.
 
 #### IntegrationTests (9 tests)
 - ✅ PR filtering by multiple statuses
@@ -366,9 +378,9 @@ AppSettings uses a shared singleton with UserDefaults. To isolate tests:
 ## Test Metrics
 
 Current test suite:
-- **Swift Tests**: 38 (unit + integration)
+- **Swift Tests**: 57 (unit + integration)
 - **Installer Tests**: 15 (bash script tests)
-- **Total Tests**: 53
+- **Total Tests**: 72
 - **Swift Execution Time**: ~0.06 seconds
 - **Installer Execution Time**: ~5 seconds (includes API calls)
 - **Success Rate**: 100%

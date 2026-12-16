@@ -9,11 +9,12 @@ A lightweight macOS menu bar application that monitors GitHub pull requests wher
 ## Features
 
 - **Menu Bar Integration**: Displays as an icon in your macOS menu bar with a badge count of pending reviews
-- **Real-time Updates**: Automatically refreshes every 5 minutes to fetch new review requests
+- **Automatic Updates**: Refreshes every 5 minutes by default (configurable), and when you open the menu if the list is more than a minute old
+- **Light on Power**: One request to GitHub per refresh, none while the display is asleep or the screen is locked, and fewer in Low Power Mode
 - **Quick Access**: Click any PR to open it directly in your default browser
 - **Manual Refresh**: Force refresh at any time from the menu
 - **Status Filtering**: Filter PRs by status (Open, Draft, Merged, Closed) - defaults to showing only Open and Draft PRs
-- **GitHub CLI Integration**: Uses the `gh` CLI for authentication, so no additional setup needed if you're already authenticated
+- **GitHub CLI Integration**: Uses the `gh` CLI for authentication, so no additional setup needed if you're already authenticated. The app reads your token from `gh` and keeps it in memory only
 
 ## Installation
 
@@ -90,7 +91,7 @@ curl -fsSL https://raw.githubusercontent.com/happycollision/GitHubMenuBar/main/i
 To run this app, you need:
 
 1. **macOS 13.0 (Ventura) or later**
-2. **GitHub CLI (`gh`)**: Install and authenticate
+2. **GitHub CLI (`gh`) 2.17.0 or later**: Install and authenticate
 
 ### Installing and Authenticating GitHub CLI
 
@@ -207,10 +208,10 @@ The app allows you to filter which PRs are displayed based on their status:
 
 The app works by:
 
-1. Checking if `gh` CLI is installed and authenticated
-2. Running `gh pr list --search "review-requested:@me"` to fetch PRs
-3. Parsing the JSON output to display in the menu
-4. Refreshing the data every 5 minutes automatically
+1. Asking the `gh` CLI for your token once (`gh auth token`) and keeping it in memory. The app never writes the token to disk, and asks `gh` again only if GitHub rejects the token or your `gh` login changes
+2. Sending one request to GitHub's GraphQL API that searches for PRs with `review-requested:@me`
+3. Parsing the response to display in the menu
+4. Refreshing on your configured interval (5 minutes by default), skipping refreshes while the display is asleep or the screen is locked
 5. Opening PR URLs in your default browser when clicked
 
 ## Troubleshooting
@@ -228,6 +229,10 @@ Authenticate with GitHub:
 ```bash
 gh auth login
 ```
+
+### "Could not reach GitHub"
+
+Your Mac is offline or GitHub is unreachable. The menu keeps showing the last list it fetched. The app tries again 30 seconds later and at every scheduled refresh.
 
 ### The app doesn't appear in the menu bar
 
@@ -265,12 +270,14 @@ GitHubMenuBar/
 │   └── GitHubMenuBar/
 │       ├── GitHubMenuBar.swift       # Main app entry point
 │       ├── Models.swift              # Data models for PRs
-│       ├── GitHubService.swift       # GitHub CLI integration
+│       ├── GitHubCLI.swift           # Reads the token from the gh CLI
+│       ├── GitHubService.swift       # Fetches review requests from GitHub
 │       └── MenuBarController.swift   # Menu bar UI logic
 ├── Tests/
 │   └── GitHubMenuBarTests/
 │       ├── ModelsTests.swift         # Unit tests for models
 │       ├── AppSettingsTests.swift    # Unit tests for settings
+│       ├── GitHubServiceTests.swift  # Tests for fetching review requests
 │       └── IntegrationTests.swift    # Integration tests
 ├── icons/
 │   ├── GithubMenuBar.icon/    # Source Liquid Glass icon (requires Xcode)
@@ -304,7 +311,7 @@ Once Apple provides CLI tools to compile `.icon` bundles directly (or when the p
 The project includes comprehensive unit and integration tests:
 
 ```bash
-# Run all tests (38 tests)
+# Run all tests (57 tests)
 swift test
 
 # Run specific test suite
@@ -314,7 +321,7 @@ swift test --filter IntegrationTests
 ```
 
 **Test Coverage:**
-- ✅ 38 automated tests covering business logic
+- ✅ 57 automated tests covering business logic
 - ✅ PR filtering, sorting, and grouping
 - ✅ Settings management and persistence
 - ✅ Model serialization and data transformations
