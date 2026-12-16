@@ -1,4 +1,3 @@
-import SwiftUI
 import AppKit
 
 /// Custom NSApplication subclass that handles keyboard shortcuts for LSUIElement apps.
@@ -45,18 +44,22 @@ class MenuBarApplication: NSApplication {
 
 /// Main application entry point for the GitHub Menu Bar app.
 ///
-/// This app uses SwiftUI's App lifecycle but integrates with AppKit for menu bar functionality.
+/// The app runs a plain AppKit application: all UI is the NSStatusBar item in MenuBarController
+/// and the settings window in SettingsWindowController. It does not use SwiftUI's App lifecycle,
+/// because that requires declaring a scene, and the placeholder Settings scene it had opened an
+/// empty settings window at launch.
 /// The app is configured as a menu bar-only app (LSUIElement=true in Info.plist), so it has
 /// no dock icon and only appears in the system menu bar.
 @main
-struct GitHubMenuBar: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-
-    var body: some Scene {
-        // Settings scene is required by SwiftUI App lifecycle, but we use EmptyView
-        // since all UI is handled through the NSStatusBar in MenuBarController
-        Settings {
-            EmptyView()
+struct GitHubMenuBar {
+    @MainActor
+    static func main() {
+        let application = MenuBarApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        // NSApplication does not retain its delegate, and run() returns only when the app quits.
+        withExtendedLifetime(delegate) {
+            application.run()
         }
     }
 }

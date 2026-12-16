@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Controller for the macOS menu bar item and its associated menu.
 ///
@@ -39,12 +40,37 @@ class MenuBarController: NSObject {
     /// Currently running refresh task (to support cancellation)
     private var currentRefreshTask: Task<Void, Never>?
 
+    /// When the last refresh started, whether or not it succeeded
+    private var lastRefreshAttempt: Date?
+
+    /// When the list was last fetched successfully. Nil until the first refresh succeeds.
+    private var lastSuccessfulRefresh: Date?
+
+    /// Whether the menu is open on screen
+    private var menuIsOpen = false
+
+    /// Logger for refresh outcomes. Messages hold counts and error text, never PR contents.
+    private let logger = Logger(subsystem: "com.githubmenubar.app", category: "Refresh")
+
+    /// In Low Power Mode the app refreshes this many times less often.
+    private static let lowPowerIntervalMultiplier: TimeInterval = 3
+
+    /// Opening the menu refreshes the list when it is older than this many seconds.
+    private static let menuOpenRefreshAge: TimeInterval = 60
+
+    /// A pending second attempt after a refresh could not reach GitHub
+    private var networkRetryTask: Task<Void, Never>?
+
+    /// After a refresh cannot reach GitHub, the app tries once more after this many seconds.
+    private static let networkRetryDelay: TimeInterval = 30
+
     // MARK: - Initialization
 
     override init() {
         super.init()
         setupMenuBar()
         setupRefreshTimer()
+        observeSystemState()
 
         // Wire up settings window callback to trigger refresh
         SettingsWindowController.shared.onSettingsChanged = { [weak self] in
@@ -79,6 +105,7 @@ class MenuBarController: NSObject {
         }
 
         menu = NSMenu()
+        menu.delegate = self
         statusItem.menu = menu
     }
 
@@ -155,17 +182,93 @@ class MenuBarController: NSObject {
     /// Sets up a timer to automatically refresh PR data based on user's configured interval.
     ///
     /// The timer uses weak self to avoid retain cycles.
-    /// The interval is read from AppSettings.shared.refreshIntervalSeconds.
     private func setupRefreshTimer() {
         // Invalidate any existing timer first
         refreshTimer?.invalidate()
 
         // Create new timer with configured interval
-        let interval = AppSettings.shared.refreshIntervalSeconds
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task {
-                await self?.refresh()
+        let interval = refreshInterval
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshIfVisible()
             }
+        }
+        // Let macOS fire the timer together with other wake-ups instead of at an exact time.
+        timer.tolerance = interval * 0.1
+        refreshTimer = timer
+        logger.info("Refreshing every \(Int(interval)) seconds")
+    }
+
+    /// How often to refresh: the user's configured interval, stretched while in Low Power Mode.
+    private var refreshInterval: TimeInterval {
+        let configured = AppSettings.shared.refreshIntervalSeconds
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return configured * Self.lowPowerIntervalMultiplier
+        }
+        return configured
+    }
+
+    /// Observes the system events that change when the app should refresh.
+    ///
+    /// The timer keeps running while the display is asleep or the screen is locked, but its
+    /// refreshes are skipped (see `refreshIfVisible`). These notifications catch up when the user
+    /// comes back. If one is missed, the next timer tick refreshes anyway.
+    private func observeSystemState() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let userReturnedNotifications: [(NotificationCenter, Notification.Name)] = [
+            (workspaceCenter, NSWorkspace.screensDidWakeNotification),
+            (workspaceCenter, NSWorkspace.didWakeNotification),
+            (workspaceCenter, NSWorkspace.sessionDidBecomeActiveNotification),
+            (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsUnlocked"))
+        ]
+        for (center, name) in userReturnedNotifications {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.refreshIfVisible(olderThan: self.refreshInterval)
+                }
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.setupRefreshTimer()
+            }
+        }
+    }
+
+    /// Whether anyone can see the badge or the menu right now. False while the display is asleep,
+    /// the screen is locked, or another user has the screen.
+    private var userCanSeeResults: Bool {
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+            return false
+        }
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
+            if session["CGSSessionScreenIsLocked"] as? Bool == true {
+                return false
+            }
+            if session[kCGSessionOnConsoleKey as String] as? Bool == false {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Refreshes unless nobody can see the result, or the last refresh started within `maxAge` seconds.
+    private func refreshIfVisible(olderThan maxAge: TimeInterval = 0) {
+        guard userCanSeeResults else {
+            logger.info("Skipped a refresh: the display is asleep or the screen is locked")
+            return
+        }
+        if let lastRefreshAttempt, Date().timeIntervalSince(lastRefreshAttempt) < maxAge {
+            return
+        }
+        Task {
+            await refresh()
         }
     }
 
@@ -187,36 +290,65 @@ class MenuBarController: NSObject {
     /// 4. Updates internal state (pullRequests or lastError)
     /// 5. Clears loading state and updates menu with results
     /// 6. Updates the badge count on the menu bar icon
+    ///
+    /// When a refresh fails, the list and badge from the last successful refresh stay in place
+    /// and the menu shows the error above the list.
     @objc private func refresh() async {
+        await refresh(retryAfterNetworkFailure: true)
+    }
+
+    private func refresh(retryAfterNetworkFailure: Bool) async {
         // Cancel any ongoing refresh task to prevent race conditions
         currentRefreshTask?.cancel()
+        networkRetryTask?.cancel()
+        lastRefreshAttempt = Date()
 
         // Create a new task for this refresh operation
         currentRefreshTask = Task { @MainActor in
             isLoading = true
-            updateMenu()
+            menuStateChanged()
 
             do {
-                let result = try await GitHubService.shared.fetchReviewRequests()
+                let result = try await GitHubService.shared.fetchReviewRequests(
+                    filters: AppSettings.shared.currentFilters
+                )
+                try Task.checkCancellation()
                 pullRequests = result.pullRequests
                 hasMorePRs = result.hasMore
                 lastError = nil
+                lastSuccessfulRefresh = Date()
+                logger.info("Refresh found \(result.pullRequests.count) pull requests")
             } catch is CancellationError {
                 // Task was cancelled, don't update state
                 return
             } catch {
                 lastError = error.localizedDescription
-                pullRequests = []
-                hasMorePRs = false
+                logger.error("Refresh failed: \(error.localizedDescription, privacy: .public)")
+                if retryAfterNetworkFailure, case AppError.network = error {
+                    scheduleNetworkRetry()
+                }
             }
 
             isLoading = false
-            updateMenu()
+            menuStateChanged()
             updateBadge()
         }
 
         // Wait for the task to complete
         await currentRefreshTask?.value
+    }
+
+    /// Tries once more shortly after a refresh could not reach GitHub. This covers a refresh
+    /// that ran just after waking, before the network was back. If the second attempt also
+    /// fails, the next refresh is the timer's.
+    private func scheduleNetworkRetry() {
+        networkRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.networkRetryDelay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.networkRetryTask = nil
+            guard self.userCanSeeResults else { return }
+            await self.refresh(retryAfterNetworkFailure: false)
+        }
     }
 
     // MARK: - UI Updates
@@ -240,6 +372,16 @@ class MenuBarController: NSObject {
         }
     }
 
+    /// Rebuilds the menu after a state change if it is on screen.
+    ///
+    /// A closed menu is not rebuilt: `menuNeedsUpdate` builds it when the user opens it, so a
+    /// background refresh does not lay out a menu nobody is looking at.
+    private func menuStateChanged() {
+        if menuIsOpen {
+            updateMenu()
+        }
+    }
+
     /// Rebuilds the entire menu based on current state.
     ///
     /// The menu structure is:
@@ -249,10 +391,12 @@ class MenuBarController: NSObject {
     /// - "Settings..." menu item (⌘,)
     /// - Separator
     /// - Status/PRs: One of:
-    ///   - "Loading..." (if isLoading AND no cached PRs)
-    ///   - "Error: ..." (if lastError is set AND no cached PRs)
+    ///   - "Loading..." (until the first refresh finishes)
+    ///   - "Error: ..." (if lastError is set AND no refresh has succeeded yet)
     ///   - "No pending reviews" (if pullRequests is empty)
     ///   - List of PRs (clickable multi-line items)
+    ///   The last two are preceded by "Error: ..." and the age of the list when the latest
+    ///   refresh failed.
     /// - Padding items (to ensure minimum height equivalent to 10 PRs)
     /// - Separator
     /// - "Quit" action
@@ -267,7 +411,7 @@ class MenuBarController: NSObject {
 
         // Title and Refresh button combined on one line to save vertical space
         let titleText: String
-        if isLoading && !pullRequests.isEmpty {
+        if isLoading && lastSuccessfulRefresh != nil {
             titleText = "GitHub PR Reviews (Refreshing...)"
         } else {
             titleText = "GitHub PR Reviews"
@@ -334,25 +478,28 @@ class MenuBarController: NSObject {
         // Track the number of content items we're adding (for minimum height calculation)
         var contentItemCount = 0
 
-        // Show loading/error states only if we have no cached PR data
-        // This allows users to see previously fetched PRs while refreshing
-        if isLoading && pullRequests.isEmpty {
+        // Show loading/error states alone only until a refresh has succeeded.
+        // After that the last fetched list stays visible while refreshing and after a failure.
+        if lastSuccessfulRefresh == nil && (isLoading || lastError == nil) {
             let loadingItem = NSMenuItem(title: "Loading...", action: nil, keyEquivalent: "")
             loadingItem.isEnabled = false
             menu.addItem(loadingItem)
             contentItemCount = 1
-        } else if let error = lastError, pullRequests.isEmpty {
+        } else if let error = lastError, lastSuccessfulRefresh == nil {
             let errorItem = NSMenuItem()
             let errorView = createErrorView(error: error)
             errorItem.view = errorView
             menu.addItem(errorItem)
             contentItemCount = 1
         } else if pullRequests.isEmpty {
+            contentItemCount += addRefreshFailureNotice()
             let emptyItem = NSMenuItem(title: "No pending reviews", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
             menu.addItem(emptyItem)
-            contentItemCount = 1
+            contentItemCount += 1
         } else {
+            contentItemCount += addRefreshFailureNotice()
+
             // Check if grouping by repository is enabled
             if AppSettings.shared.groupByRepo {
                 // Group PRs by repository
@@ -456,6 +603,27 @@ class MenuBarController: NSObject {
     }
 
     // MARK: - Helper Methods
+
+    /// When the latest refresh failed, adds the error and the age of the list still on display.
+    ///
+    /// - Returns: The number of content items added
+    private func addRefreshFailureNotice() -> Int {
+        guard let error = lastError, let lastSuccessfulRefresh else { return 0 }
+
+        let errorItem = NSMenuItem()
+        errorItem.view = createErrorView(error: error)
+        menu.addItem(errorItem)
+
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        let age = formatter.localizedString(for: lastSuccessfulRefresh, relativeTo: Date())
+        let staleItem = NSMenuItem(title: "Showing the list from \(age)", action: nil, keyEquivalent: "")
+        staleItem.isEnabled = false
+        menu.addItem(staleItem)
+
+        menu.addItem(NSMenuItem.separator())
+        return 2
+    }
 
     /// Custom clickable view for menu items that forwards clicks to the menu item's action.
     private class ClickablePRView: NSView {
@@ -887,4 +1055,22 @@ class MenuBarController: NSObject {
         NSApplication.shared.terminate(nil)
     }
 
+}
+
+// MARK: - NSMenuDelegate
+
+extension MenuBarController: NSMenuDelegate {
+    /// Builds the menu just before it opens, so PR ages and the list are current.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateMenu()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        menuIsOpen = true
+        refreshIfVisible(olderThan: Self.menuOpenRefreshAge)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuIsOpen = false
+    }
 }
