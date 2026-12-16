@@ -15,7 +15,7 @@ swift test --filter ModelsTests
 
 ## Test Results
 
-✅ **All 38 tests passing**
+✅ **All 57 tests passing**
 - Execution time: ~0.06 seconds
 - Success rate: 100%
 
@@ -37,6 +37,17 @@ Tests for settings management and persistence:
 - ✅ Author filtering (whitelist/blacklist)
 - ✅ Profile snapshot creation and restoration
 - ✅ Settings persistence
+
+### GitHubServiceTests (19 tests)
+- ✅ The GitHub searches each combination of filters produces
+- ✅ A refresh is one request that carries every search
+- ✅ Turning a response into the menu's list (no duplicates, newest first, review decision filter)
+- ✅ A pull request whose author deleted their account
+- ✅ A rejected token is read from `gh` again and the request retried once
+- ✅ Offline, GitHub API errors, and unreadable responses each report their own error
+- ✅ Choosing the GitHub host the way `gh` does
+
+These tests run the real fetch code. The network and `gh` are replaced by stand-ins that return recorded responses, so no test reaches GitHub.
 
 ### IntegrationTests (9 tests)
 Tests for complex multi-component interactions:
@@ -60,7 +71,7 @@ Tests for complex multi-component interactions:
 ### ⚠️ Manual Testing Required
 - Menu bar UI appearance and interactions
 - Click handlers (opening PRs, copying URLs)
-- Real GitHub CLI integration
+- Reading the token from the real GitHub CLI and Keychain
 - System integration (menu bar positioning, etc.)
 
 ## Testing Philosophy

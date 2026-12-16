@@ -379,6 +379,16 @@ class AppSettings: ObservableObject {
         return authorFilterMode == .whitelist
     }
 
+    /// The filters a refresh applies, as a value that can be handed to `GitHubService`.
+    var currentFilters: PRFilters {
+        PRFilters(
+            statuses: includedStatuses,
+            reviewDecisions: includedReviewDecisions,
+            repositories: activeRepositoryFilter.map { PRFilters.NameFilter(mode: repoFilterMode, names: $0) },
+            authors: activeAuthorFilter.map { PRFilters.NameFilter(mode: authorFilterMode, names: $0) }
+        )
+    }
+
     // MARK: - Helper Methods for Repository Filtering
 
     /// Add a repository to the whitelist.
@@ -484,13 +494,9 @@ class AppSettings: ObservableObject {
 
 /// Data model for a GitHub pull request.
 ///
-/// This model matches the JSON output from `gh search prs --json ...` command.
+/// `GitHubService` builds these from GitHub's GraphQL search results.
 /// Fields are chosen to provide enough information for the menu display and
 /// linking to the PR in the browser.
-///
-/// Note: We use `gh search prs` instead of `gh pr list` because the search
-/// command works globally (from any directory), while `pr list` requires being
-/// in a git repository.
 struct PullRequest: Codable, Identifiable {
     /// Unique identifier for the PR (used by SwiftUI's Identifiable)
     let id: String
@@ -579,7 +585,8 @@ struct PullRequest: Codable, Identifiable {
 /// Application-specific errors.
 ///
 /// These errors cover the main failure modes: missing/misconfigured gh CLI,
-/// command execution failures, and JSON parsing errors.
+/// command execution failures, GitHub being unreachable or returning an error,
+/// and JSON parsing errors.
 enum AppError: Error, LocalizedError {
     /// GitHub CLI is not installed on the system
     case ghNotInstalled
@@ -590,7 +597,13 @@ enum AppError: Error, LocalizedError {
     /// A gh command failed with an error message
     case commandFailed(String)
 
-    /// Failed to decode JSON response from gh
+    /// The request to GitHub did not get an answer, such as when offline
+    case network(String)
+
+    /// GitHub answered with an error, such as a rate limit
+    case apiError(String)
+
+    /// Failed to decode the JSON response from GitHub
     case decodingError(String)
 
     /// User-friendly error descriptions for display in the menu
@@ -602,6 +615,10 @@ enum AppError: Error, LocalizedError {
             return "Not authenticated with GitHub. Run 'gh auth login' in Terminal."
         case .commandFailed(let message):
             return "Command failed: \(message)"
+        case .network(let message):
+            return "Could not reach GitHub: \(message)"
+        case .apiError(let message):
+            return "GitHub returned an error: \(message)"
         case .decodingError(let message):
             return "Failed to parse data: \(message)"
         }

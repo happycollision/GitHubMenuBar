@@ -8,12 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Opening the menu refreshes the list when it is more than a minute old
+- When a refresh fails, the menu shows the error above the last list it fetched and says how old that list is
 
 ### Changed
+- A refresh is now one request to GitHub, made by the app itself, instead of four to eight launches of `gh`
+  - The app asks `gh auth token` for your token once and keeps it in memory. It asks again only when GitHub rejects the token or your `gh` login changes, and it never writes the token to disk
+  - Requires GitHub CLI 2.17.0 or later
+- Refreshes are skipped while the display is asleep or the screen is locked, and the app refreshes when you come back
+- In Low Power Mode the app refreshes a third as often
+- macOS may run a refresh up to 10% of the interval late, so it can batch the timer with other wake-ups
+- A failed refresh no longer empties the list and the badge
+- When GitHub cannot be reached, the app tries once more 30 seconds later instead of waiting for the next scheduled refresh
+- When more than 50 pull requests match a status, the newest 50 are fetched
 
 ### Fixed
+- Fix refreshes that stopped partway and left the menu on "Refreshing..." with a stale list
+- Fix a false "Not authenticated with GitHub" error when the Mac was offline or another `gh` account or host had a problem
+- Fix a pull request from a deleted account making the whole refresh fail
+- Fix an empty settings window opening at launch
+- Fix the menu bar icon waiting on shell startup at launch
 
 ### Internal
+- Add tests that run the fetch code against recorded GitHub responses
+- Move reading the `gh` login into `GitHubCLI.swift`; `GitHubService` now takes its filters as a value
+- Replace the SwiftUI App lifecycle with a plain AppKit entry point
 
 ## [0.7.2] - 2025-12-22
 

@@ -6,42 +6,47 @@ GitHubMenuBar is a native macOS menu bar application that monitors GitHub pull r
 
 ## Key Design Decisions
 
-### 1. GitHub CLI Integration
+### 1. Token from the GitHub CLI, requests from the app
 
-**Decision**: Use `gh` CLI via shell commands instead of direct GitHub API calls.
-
-**Rationale**:
-- No token management required (users already authenticated via `gh auth login`)
-- Simpler implementation without API client dependencies
-- Users are likely already familiar with gh CLI
-- Handles rate limiting and authentication automatically
-
-**Implementation**: See `GitHubService.swift`
-
-### 2. `gh search prs` vs `gh pr list`
-
-**Decision**: Use `gh search prs --review-requested=@me` instead of `gh pr list`.
+**Decision**: Read the user's token from the `gh` CLI, then call GitHub's GraphQL API directly with `URLSession`.
 
 **Rationale**:
-- `gh search prs` works from any directory (global search)
-- `gh pr list` requires being in a git repository
-- Menu bar apps can run from anywhere, not tied to a specific project
+- No token setup or storage: users are already authenticated via `gh auth login`, and the app only asks `gh auth token` for the token gh already has
+- No program is launched on a normal refresh. Launching `gh` for every query cost far more CPU than one in-process request, and waiting on those processes could hang a refresh
+- Being offline is reported as a network error instead of failing a `gh auth status` pre-check
+- No API client dependency; `URLSession` and `JSONDecoder` are enough for one query
 
 **Trade-offs**:
-- Search API has different field names (e.g., `repository` instead of `headRepository`)
-- Limited to 50 results by default (configurable via `--limit`)
+- The app holds the token in memory while it runs. It never writes the token to disk, UserDefaults, the Keychain, or a log
+- Requires GitHub CLI 2.17.0 or later, the first version with `gh auth token`
+- The app chooses the host the way gh does (`GH_HOST`, else the only logged-in host, else github.com) by reading the host names in gh's `hosts.yml`
 
-### 3. SwiftUI App + AppKit Menu Bar
+**Implementation**: See `GitHubCLI.swift` (token) and `GitHubService.swift` (request)
 
-**Decision**: Use SwiftUI's App lifecycle but AppKit for menu bar functionality.
+### 2. One GraphQL request with one search per status
+
+**Decision**: Each refresh sends a single GraphQL document that holds one `search` per enabled status combination, as aliases `s0`, `s1`, and so on.
 
 **Rationale**:
-- SwiftUI doesn't have native menu bar support yet
-- NSStatusBar is the mature, reliable way to create menu bar apps
-- SwiftUI App lifecycle provides modern app structure
-- Easy to add SwiftUI views later if needed
+- Search finds `review-requested:@me` across all repositories, with no repository context
+- A separate search per status returns up to 50 pull requests of each status instead of 50 mixed ones
+- Aliases put all of those searches in one HTTP request
+- `sort:created-desc` makes each search return its newest 50, which are the ones the menu shows
 
-**Implementation**: See `GitHubMenuBar.swift` and `MenuBarController.swift`
+**Trade-offs**:
+- Each search returns at most 50 results; the badge shows "50+" when GitHub has more
+- Review decision is filtered in the app after the response arrives
+
+### 3. AppKit application with SwiftUI settings views
+
+**Decision**: Run a plain AppKit application (`NSApplication` with an `AppDelegate`) and host the SwiftUI settings views in an `NSWindow`.
+
+**Rationale**:
+- NSStatusBar is the mature, reliable way to create menu bar apps
+- SwiftUI's App lifecycle requires declaring a scene. The placeholder `Settings` scene the app used to declare opened an empty settings window at launch
+- The real settings window is created by `SettingsWindowController`, which hosts `SettingsView` with `NSHostingController`
+
+**Implementation**: See `GitHubMenuBar.swift`, `MenuBarController.swift`, and `SettingsWindowController.swift`
 
 ### 4. Concurrency with @MainActor
 
@@ -94,7 +99,8 @@ GitHubMenuBar/
 │   ├── Models.swift                  # Data models (PullRequest, AppSettings, AppError)
 │   ├── Profile.swift                 # Profile data models and export/import types
 │   ├── ProfileManager.swift          # Profile management singleton
-│   ├── GitHubService.swift           # GitHub CLI integration layer
+│   ├── GitHubCLI.swift               # Reads the token from the gh CLI
+│   ├── GitHubService.swift           # Fetches review requests from GitHub's GraphQL API
 │   ├── MenuBarController.swift       # Menu bar UI and logic
 │   ├── SettingsView.swift            # Settings window with tabs
 │   ├── SettingsWindowController.swift # NSWindowController for settings
@@ -113,8 +119,9 @@ GitHubMenuBar/
 ### GitHubMenuBar.swift
 - **Responsibility**: Application lifecycle
 - **Key classes**:
-  - `GitHubMenuBar`: SwiftUI App struct (main entry point)
-  - `AppDelegate`: Initializes MenuBarController
+  - `GitHubMenuBar`: Main entry point; creates the application, sets its delegate, and runs it
+  - `MenuBarApplication`: NSApplication subclass that routes ⌘X/C/V/Z/A to text fields
+  - `AppDelegate`: Loads the active profile and initializes MenuBarController
 
 ### Models.swift
 - **Responsibility**: Data structures and settings
@@ -254,25 +261,36 @@ GitHubMenuBar/
   - Prevents "Default" name (case-insensitive)
   - Shows error messages for validation failures
 
-### GitHubService.swift
-- **Responsibility**: GitHub data fetching with status filtering
+### GitHubCLI.swift
+- **Responsibility**: Reading the user's GitHub login from the `gh` CLI
 - **Key features**:
-  - Singleton pattern (`GitHubService.shared`)
-  - Sendable conformance for thread safety
-  - Shell command execution via Process
-  - Dynamic query building based on user's filter preferences
-  - Error handling for gh CLI issues
+  - Actor (`GitHubCLI.shared`) that caches the shell environment and the credentials
+  - Loads the user's login shell environment once, off the main thread, so a `gh` installed with Homebrew is found
+  - Runs `gh auth token --hostname <host>` and keeps the result in memory
+  - Runs it again only when GitHub rejects the token (HTTP 401) or gh's `hosts.yml` changes (`gh auth login`, `logout`, `switch`)
+  - Waits for a process with its termination handler and a timeout, not `waitUntilExit()`, which can miss the exit
 - **Methods**:
-  - `checkGHInstalled()`: Verifies gh is installed
-  - `checkAuthentication()`: Verifies gh is authenticated
-  - `buildSearchQuery()`: Constructs gh search query with status filters
-  - `fetchReviewRequests()`: Fetches PRs via `gh search prs` with filters
-- **JSON fields fetched**: id, title, url, number, repository, author, createdAt, assignees, commentsCount, isDraft, state
+  - `credentials(forceRefresh:)`: Returns the host and token, from the cache while it is still valid
+  - `defaultHost(environment:loginFile:)`: Picks the host by gh's rule
+
+### GitHubService.swift
+- **Responsibility**: Fetching review requests with one request per refresh
+- **Key features**:
+  - Singleton (`GitHubService.shared`) with no mutable state
+  - Receives the filters as a `PRFilters` value built by `AppSettings.currentFilters`
+  - The transport and the credentials source are injected, so tests run the real fetch code against recorded responses
+- **Methods**:
+  - `searchQueries(for:)`: Builds one GitHub search string per status combination
+  - `graphQLDocument(searchCount:)`: Builds the single GraphQL document; search strings are passed as variables
+  - `fetchReviewRequests(filters:)`: Sends the request, retries once with a fresh token on HTTP 401, and returns the list
+  - `reviewRequests(fromResponse:including:)`: Removes duplicates, filters by review decision, sorts newest first, limits to 50
+- **Fields fetched**: id, number, title, url, state, isDraft, reviewDecision, createdAt, repository, author, assignees, comments count
 - **Query construction logic**:
-  - Base query: `review-requested:@me`
-  - Adds status filters based on AppSettings.includedStatuses
-  - Handles OPEN/DRAFT logic (draft is subset of open)
-  - Uses negative filters for excluded statuses (e.g., `-is:merged`)
+  - Base query: `type:pr review-requested:@me`
+  - One search per enabled status: `is:open draft:false`, `is:merged`, `is:closed is:unmerged`
+  - Draft searches cover only the other enabled states (a draft can be open, closed, or merged), or open drafts when Draft is the only status
+  - Repository and author filters become `repo:` and `author:` terms, negated for blacklists
+- **Errors**: gh missing or logged out, network failure, GitHub API error, unreadable response (see `AppError`)
 
 ### MenuBarController.swift
 - **Responsibility**: Menu bar UI and user interactions
@@ -280,7 +298,8 @@ GitHubMenuBar/
   - @MainActor for thread-safe UI updates
   - NSStatusItem management (icon + badge)
   - NSMenu construction and updates with multi-line PR items
-  - Auto-refresh every 5 minutes
+  - Auto-refresh on the configured interval, with timer tolerance so macOS can batch wake-ups
+  - Builds the menu when the user opens it, not after every background refresh
   - Click handlers for PR links
 - **Menu item formatting**:
   - Two-line display per PR (title line + metadata line)
@@ -292,8 +311,15 @@ GitHubMenuBar/
 - **State**:
   - `pullRequests`: Current PR list
   - `isLoading`: Loading state
-  - `lastError`: Error message if fetch failed
+  - `lastError`: Error message if the latest fetch failed
+  - `lastSuccessfulRefresh`: When the list on display was fetched
   - `refreshTimer`: Timer for auto-refresh
+- **Refresh policy**:
+  - Timer refreshes are skipped while the display is asleep, the screen is locked, or another user has the screen; the app refreshes when the user comes back if the list is older than the interval
+  - Opening the menu refreshes when the last attempt is more than a minute old
+  - In Low Power Mode the interval is three times the configured one
+  - A failed refresh keeps the last list and badge; the menu shows the error and the list's age above it
+  - A refresh that cannot reach GitHub is tried once more 30 seconds later, which covers a refresh that ran just after waking
 
 ## Data Flow
 
@@ -318,15 +344,17 @@ setupRefreshTimer() → Starts timer based on profile's refresh interval
   ↓
 refresh() → Fetches data with profile's filter settings
   ↓
-GitHubService.fetchReviewRequests()
+GitHubService.fetchReviewRequests(filters:)
   ↓
-Shell: gh search prs --review-requested=@me --json ...
+GitHubCLI.credentials() → Shell: gh auth token (first refresh only, cached afterwards)
+  ↓
+One POST to GitHub's GraphQL API with one search per status
   ↓
 Parse JSON → [PullRequest]
   ↓
-updateMenu() → Rebuild NSMenu with PRs
-  ↓
 updateBadge() → Update count badge on icon
+  ↓
+updateMenu() → Rebuild NSMenu when the user opens it (at once if it is already open)
 ```
 
 ### Profile Switching Flow
@@ -471,8 +499,11 @@ which gh
 # Verify authentication
 gh auth status
 
-# Test the actual command we use
-gh search prs --review-requested=@me --json "id,title,url,number,repository,author,createdAt" --limit 5
+# Verify gh can hand the app a token (prints only a confirmation)
+gh auth token > /dev/null && echo "token available"
+
+# List open pull requests that request your review, for comparison with the menu
+gh search prs --review-requested=@me --state=open --json "title,url,repository,author,createdAt" --limit 5
 ```
 
 ### Common Issues
@@ -481,6 +512,7 @@ gh search prs --review-requested=@me --json "id,title,url,number,repository,auth
 2. **"Not authenticated"**: User needs to run `gh auth login`
 3. **No PRs showing**: Verify with manual gh command (see above)
 4. **Icon shows 50**: Hitting the limit, adjust in GitHubService.swift
+5. **"Could not reach GitHub"**: The Mac is offline or GitHub is unreachable; the menu keeps the last list and the next refresh retries
 
 ## Swift Concurrency Notes
 
