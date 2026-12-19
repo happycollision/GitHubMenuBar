@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Fixed
+
+### Internal
+
+## [0.8.0] - 2026-12-19
+
+### Added
 - Opening the menu refreshes the list when it is more than a minute old
 - When a refresh fails, the menu shows the error above the last list it fetched and says how old that list is
 
