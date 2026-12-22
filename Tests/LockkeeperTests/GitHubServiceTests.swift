@@ -1,5 +1,5 @@
 import XCTest
-@testable import GitHubMenuBar
+@testable import Lockkeeper
 
 /// Tests for fetching review requests: the searches a set of filters produces, the single
 /// request the app sends, and how a response from GitHub becomes the list in the menu.

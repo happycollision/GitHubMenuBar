@@ -30,8 +30,14 @@ class ProfileManager: ObservableObject {
     private init() {
         // Determine profiles.json location
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let appDirectory = appSupport.appendingPathComponent("GitHubMenuBar", isDirectory: true)
+        let appDirectory = appSupport.appendingPathComponent("Lockkeeper", isDirectory: true)
         self.profilesFileURL = appDirectory.appendingPathComponent("profiles.json")
+
+        // Before the app was renamed to Lockkeeper, profiles lived in a GitHubMenuBar folder
+        let legacyDirectory = appSupport.appendingPathComponent("GitHubMenuBar", isDirectory: true)
+        if !fileManager.fileExists(atPath: appDirectory.path) {
+            try? fileManager.moveItem(at: legacyDirectory, to: appDirectory)
+        }
 
         // Create directory if it doesn't exist
         try? fileManager.createDirectory(at: appDirectory, withIntermediateDirectories: true)

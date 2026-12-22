@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Version Bump Script for GitHubMenuBar
+# Version Bump Script for Lockkeeper
 # Updates the version number in Info.plist
 
 set -e

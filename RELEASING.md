@@ -1,6 +1,6 @@
 # Release Process
 
-This document describes how to create a new release of GitHubMenuBar.
+This document describes how to create a new release of Lockkeeper.
 
 ## Overview
 
@@ -53,7 +53,7 @@ git push origin v0.1.0
 **That's it!** GitHub Actions will automatically:
 - Build the app
 - Create a GitHub release
-- Upload `GitHubMenuBar.zip` as a release asset
+- Upload `Lockkeeper.zip` as a release asset
 - Generate release notes from commits since the last tag
 
 ## Testing a Release Locally
@@ -65,11 +65,11 @@ Before creating an official release, you can test the build process:
 ./scripts/build_release.sh
 
 # Test the built app
-open dist/GitHubMenuBar.app
+open dist/Lockkeeper.app
 
 # Test the ZIP
-unzip -q dist/GitHubMenuBar.zip -d /tmp/test
-open /tmp/test/GitHubMenuBar.app
+unzip -q dist/Lockkeeper.zip -d /tmp/test
+open /tmp/test/Lockkeeper.app
 ```
 
 ## Versioning Scheme

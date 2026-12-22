@@ -2,7 +2,7 @@
 
 ## Overview
 
-GitHubMenuBar is a native macOS menu bar application that monitors GitHub pull requests where the user has been requested as a reviewer. The app provides quick access to pending reviews directly from the system menu bar.
+Lockkeeper is a native macOS menu bar application that monitors GitHub pull requests where the user has been requested as a reviewer. The app provides quick access to pending reviews directly from the system menu bar.
 
 ## Key Design Decisions
 
@@ -46,7 +46,7 @@ GitHubMenuBar is a native macOS menu bar application that monitors GitHub pull r
 - SwiftUI's App lifecycle requires declaring a scene. The placeholder `Settings` scene the app used to declare opened an empty settings window at launch
 - The real settings window is created by `SettingsWindowController`, which hosts `SettingsView` with `NSHostingController`
 
-**Implementation**: See `GitHubMenuBar.swift`, `MenuBarController.swift`, and `SettingsWindowController.swift`
+**Implementation**: See `Lockkeeper.swift`, `MenuBarController.swift`, and `SettingsWindowController.swift`
 
 ### 4. Concurrency with @MainActor
 
@@ -94,8 +94,8 @@ GitHubMenuBar is a native macOS menu bar application that monitors GitHub pull r
 
 ```
 GitHubMenuBar/
-├── Sources/GitHubMenuBar/
-│   ├── GitHubMenuBar.swift           # App entry point and AppDelegate
+├── Sources/Lockkeeper/
+│   ├── Lockkeeper.swift              # App entry point and AppDelegate
 │   ├── Models.swift                  # Data models (PullRequest, AppSettings, AppError)
 │   ├── Profile.swift                 # Profile data models and export/import types
 │   ├── ProfileManager.swift          # Profile management singleton
@@ -116,10 +116,10 @@ GitHubMenuBar/
 
 ## Component Breakdown
 
-### GitHubMenuBar.swift
+### Lockkeeper.swift
 - **Responsibility**: Application lifecycle
 - **Key classes**:
-  - `GitHubMenuBar`: Main entry point; creates the application, sets its delegate, and runs it
+  - `Lockkeeper`: Main entry point; creates the application, sets its delegate, and runs it
   - `MenuBarApplication`: NSApplication subclass that routes ⌘X/C/V/Z/A to text fields
   - `AppDelegate`: Loads the active profile and initializes MenuBarController
 
@@ -160,7 +160,7 @@ GitHubMenuBar/
   - Singleton pattern with @MainActor isolation
   - ObservableObject with @Published properties for SwiftUI reactivity
   - Manages hardcoded Default profile (never stored in JSON)
-  - Loads/saves user profiles from ~/Library/Application Support/GitHubMenuBar/profiles.json
+  - Loads/saves user profiles from ~/Library/Application Support/Lockkeeper/profiles.json
   - Atomic writes to prevent corruption
   - Hybrid profile switching with in-memory change preservation
   - Export/import functionality with automatic conflict resolution
@@ -485,7 +485,7 @@ Each PR displays:
 ```bash
 # Build and run
 swift build
-.build/debug/GitHubMenuBar
+.build/debug/Lockkeeper
 
 # Or open in Xcode
 open Package.swift

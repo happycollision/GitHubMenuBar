@@ -64,7 +64,7 @@ class SettingsWindowController {
                 backing: .buffered,
                 defer: false
             )
-            window.title = "GitHub PR Reviews - Settings"
+            window.title = "Lockkeeper Settings"
             window.contentViewController = hostingController
             window.center()
             window.isReleasedWhenClosed = false

@@ -1,5 +1,5 @@
 import XCTest
-@testable import GitHubMenuBar
+@testable import Lockkeeper
 
 /// Integration tests that exercise multiple components together
 ///

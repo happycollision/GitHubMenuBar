@@ -1,4 +1,4 @@
-# GitHub Menu Bar - Claude Code Instructions
+# Lockkeeper - Claude Code Instructions
 
 ## CHANGELOG.md Maintenance
 

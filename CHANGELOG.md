@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to GitHub Menu Bar will be documented in this file.
+All notable changes to Lockkeeper (formerly GitHub Menu Bar) will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- GitHub Menu Bar is now called Lockkeeper. The app, its download, and its settings window use the new name
+  - Your settings and profiles carry over: profiles move from `~/Library/Application Support/GitHubMenuBar` to `~/Library/Application Support/Lockkeeper` the first time Lockkeeper runs
+  - The install script replaces an existing `GitHubMenuBar.app` in `/Applications`, and still installs releases from before the rename
+  - Launch at Login does not carry over. Turn it on again in Lockkeeper's settings, and remove the old GitHubMenuBar entry if System Settings still lists it under Login Items
 
 ### Fixed
 

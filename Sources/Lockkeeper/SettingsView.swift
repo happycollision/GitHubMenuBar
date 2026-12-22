@@ -337,7 +337,7 @@ struct SettingsView: View {
                             updateLaunchAtLogin(newValue: newValue)
                         }
 
-                    Text("Automatically start GitHub Menu Bar when you log in to your Mac.")
+                    Text("Automatically start Lockkeeper when you log in to your Mac.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

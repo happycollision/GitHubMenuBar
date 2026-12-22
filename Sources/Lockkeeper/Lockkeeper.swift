@@ -42,7 +42,7 @@ class MenuBarApplication: NSApplication {
     }
 }
 
-/// Main application entry point for the GitHub Menu Bar app.
+/// Main application entry point for the Lockkeeper app.
 ///
 /// The app runs a plain AppKit application: all UI is the NSStatusBar item in MenuBarController
 /// and the settings window in SettingsWindowController. It does not use SwiftUI's App lifecycle,
@@ -51,7 +51,7 @@ class MenuBarApplication: NSApplication {
 /// The app is configured as a menu bar-only app (LSUIElement=true in Info.plist), so it has
 /// no dock icon and only appears in the system menu bar.
 @main
-struct GitHubMenuBar {
+struct Lockkeeper {
     @MainActor
     static func main() {
         let application = MenuBarApplication.shared

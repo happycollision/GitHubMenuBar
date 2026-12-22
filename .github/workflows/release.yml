@@ -81,7 +81,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: GitHubMenuBar v${{ steps.get_version.outputs.version }}
+          name: Lockkeeper v${{ steps.get_version.outputs.version }}
           body: |
             ${{ steps.release_notes.outputs.notes }}
 
@@ -114,13 +114,13 @@ jobs:
 
             ### Manual Installation
 
-            1. Download `GitHubMenuBar.zip` below
+            1. Download `Lockkeeper.zip` below
             2. Extract the ZIP file
-            3. Move `GitHubMenuBar.app` to your Applications folder
+            3. Move `Lockkeeper.app` to your Applications folder
             4. **First launch**: Right-click the app and select "Open" (required for unsigned apps)
                - **Note**: If you have strict Gatekeeper settings, right-click may not work. Use:
                ```bash
-               xattr -cr /Applications/GitHubMenuBar.app
+               xattr -cr /Applications/Lockkeeper.app
                ```
 
             ### Requirements
@@ -131,7 +131,7 @@ jobs:
               gh auth login
               ```
           files: |
-            dist/GitHubMenuBar.zip
+            dist/Lockkeeper.zip
           draft: false
           prerelease: ${{ steps.release_notes.outputs.prerelease }}
           make_latest: ${{ steps.release_notes.outputs.prerelease == 'false' }}

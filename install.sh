@@ -1,13 +1,16 @@
 #!/bin/bash
 
-# GitHubMenuBar Installer
+# Lockkeeper Installer
 # curl -fsSL https://raw.githubusercontent.com/happycollision/GitHubMenuBar/main/install.sh | bash
 
 set -e  # Exit on error
 
 # Configuration
 REPO="happycollision/GitHubMenuBar"
-APP_NAME="GitHubMenuBar"
+APP_NAME="Lockkeeper"
+# The app was called GitHubMenuBar before it was renamed to Lockkeeper;
+# releases from before the rename ship GitHubMenuBar.zip
+LEGACY_APP_NAME="GitHubMenuBar"
 DOWNLOAD_URL=""
 VERSION="latest"
 
@@ -70,7 +73,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --help)
-      echo "GitHubMenuBar Installer"
+      echo "Lockkeeper Installer"
       echo ""
       echo "Usage: $0 [OPTIONS]"
       echo ""
@@ -175,7 +178,7 @@ trap cleanup EXIT
 if [ "$LIST_VERSIONS" = false ]; then
   echo ""
   echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
-  echo -e "${BLUE}║${NC}   GitHubMenuBar Installer              ${BLUE}║${NC}"
+  echo -e "${BLUE}║${NC}   Lockkeeper Installer                 ${BLUE}║${NC}"
   echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
   echo ""
 
@@ -211,7 +214,19 @@ if [ "$LIST_VERSIONS" = false ]; then
 fi
 
 # Always fetch the actual latest version for comparison
-LATEST_VERSION=$(github_api_curl "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name"' | cut -d'"' -f4)
+LATEST_RELEASE_JSON=$(github_api_curl "https://api.github.com/repos/${REPO}/releases/latest" || true)
+LATEST_VERSION=$(echo "$LATEST_RELEASE_JSON" | grep '"tag_name"' | cut -d'"' -f4)
+
+# Use the old app name when the release only has the old asset
+if [ "$VERSION" = "latest" ]; then
+  RELEASE_JSON="$LATEST_RELEASE_JSON"
+else
+  RELEASE_JSON=$(github_api_curl "https://api.github.com/repos/${REPO}/releases/tags/${VERSION}" 2>/dev/null || true)
+fi
+if ! echo "$RELEASE_JSON" | grep -q "/${APP_NAME}.zip\"" && \
+   echo "$RELEASE_JSON" | grep -q "/${LEGACY_APP_NAME}.zip\""; then
+  APP_NAME="$LEGACY_APP_NAME"
+fi
 
 if [ "$VERSION" = "latest" ]; then
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${APP_NAME}.zip"
@@ -349,10 +364,15 @@ fi
 # Move to Applications (opt-in)
 if [ "$MOVE_TO_APPLICATIONS" = true ]; then
   FINAL_APP_PATH="/Applications/${APP_NAME}.app"
+  EXISTING_APP_PATH="$FINAL_APP_PATH"
+  if [ ! -d "$EXISTING_APP_PATH" ]; then
+    # Lockkeeper replaces an install from before the rename
+    EXISTING_APP_PATH="/Applications/${LEGACY_APP_NAME}.app"
+  fi
 
   # Check if app already exists in Applications
-  if [ -d "$FINAL_APP_PATH" ]; then
-    print_warning "${APP_NAME}.app already exists in Applications folder"
+  if [ -d "$EXISTING_APP_PATH" ]; then
+    print_warning "$(basename "$EXISTING_APP_PATH") already exists in Applications folder"
 
     # Handle based on OVERWRITE_EXISTING setting
     if [ "$OVERWRITE_EXISTING" = "yes" ]; then
@@ -375,7 +395,7 @@ if [ "$MOVE_TO_APPLICATIONS" = true ]; then
     fi
 
     print_info "Removing existing app..."
-    rm -rf "$FINAL_APP_PATH"
+    rm -rf "$EXISTING_APP_PATH"
   fi
 
   print_info "Moving to Applications folder..."

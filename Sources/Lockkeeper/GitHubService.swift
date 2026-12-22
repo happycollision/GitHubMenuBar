@@ -91,7 +91,7 @@ final class GitHubService: Sendable {
         request.httpMethod = "POST"
         request.setValue("bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("GitHubMenuBar", forHTTPHeaderField: "User-Agent")
+        request.setValue("Lockkeeper", forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "query": Self.graphQLDocument(searchCount: searches.count),
             "variables": variables

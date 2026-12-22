@@ -2,9 +2,11 @@
 > 
 > But this toolbar app sure does scratch an itch that I personally have.
 
-# GitHub Menu Bar
+# Lockkeeper
 
-A lightweight macOS menu bar application that monitors GitHub pull requests where you've been requested as a reviewer.
+A lightweight macOS menu bar application that monitors GitHub pull requests where you've been requested as a reviewer. A lockkeeper keeps boats moving through the canal, and this app keeps your reviews moving so no one's ship has to drop anchor waiting for you.
+
+Lockkeeper used to be called GitHub Menu Bar. Installing Lockkeeper with the install script replaces `GitHubMenuBar.app`, and your settings and profiles carry over. Launch at Login does not, so turn it on again in Lockkeeper's settings.
 
 ## Features
 
@@ -45,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/happycollision/GitHubMenuBar/main/i
 This will download and extract only. You'll need to:
 1. Manually copy the app to `/Applications`
 2. Right-click and select "Open" on first launch (unsigned app)
-   - **Note**: If you have strict Gatekeeper settings, right-click may not work. You'll need to manually run: `xattr -cr /Applications/GitHubMenuBar.app`
+   - **Note**: If you have strict Gatekeeper settings, right-click may not work. You'll need to manually run: `xattr -cr /Applications/Lockkeeper.app`
 
 **Security note:** The installer is [open source and versioned in this repo](install.sh) - review it before running. The `--remove-quarantine` flag runs `xattr -cr` to tell macOS to trust this specific app (doesn't affect system-wide security). The `--move-to-applications` flag moves the app to `/Applications`.
 
@@ -69,16 +71,16 @@ curl -fsSL https://raw.githubusercontent.com/happycollision/GitHubMenuBar/main/i
 
 1. **Download the latest release**:
    - Go to the [Releases page](https://github.com/happycollision/GitHubMenuBar/releases)
-   - Download `GitHubMenuBar.zip`
+   - Download `Lockkeeper.zip`
 
 2. **Extract and install**:
    - Extract the ZIP file
-   - Move `GitHubMenuBar.app` to your `/Applications` folder
+   - Move `Lockkeeper.app` to your `/Applications` folder
 
 3. **First launch** (unsigned app):
    - Right-click the app and select **Open**
    - Click **Open** in the security dialog
-   - **Note**: If you have strict Gatekeeper settings, right-click may not work. Run: `xattr -cr /Applications/GitHubMenuBar.app`
+   - **Note**: If you have strict Gatekeeper settings, right-click may not work. Run: `xattr -cr /Applications/Lockkeeper.app`
 
 4. **Install and authenticate GitHub CLI**:
    ```bash
@@ -125,7 +127,7 @@ cd GitHubMenuBar
 swift build -c release
 
 # The executable will be at:
-# .build/release/GitHubMenuBar
+# .build/release/Lockkeeper
 ```
 
 ### Option 2: Build with Xcode (Recommended for Menu Bar App)
@@ -135,7 +137,7 @@ swift build -c release
    open Package.swift
    ```
 
-2. In Xcode, select the `GitHubMenuBar` scheme
+2. In Xcode, select the `Lockkeeper` scheme
 
 3. Build and run the project (⌘R)
 
@@ -153,10 +155,10 @@ To create a proper `.app` bundle that you can copy to your Applications folder:
 
 4. Save the app bundle to a location of your choice
 
-5. Copy `GitHubMenuBar.app` to your `/Applications` folder
+5. Copy `Lockkeeper.app` to your `/Applications` folder
 
 6. **Important**: To make the app a menu bar-only app (no dock icon), you need to modify the Info.plist:
-   - Right-click on `GitHubMenuBar.app` and select **Show Package Contents**
+   - Right-click on `Lockkeeper.app` and select **Show Package Contents**
    - Navigate to `Contents/`
    - Open `Info.plist` in a text editor
    - Add the following key:
@@ -267,20 +269,20 @@ The project structure:
 GitHubMenuBar/
 ├── Package.swift              # Swift Package Manager configuration
 ├── Sources/
-│   └── GitHubMenuBar/
-│       ├── GitHubMenuBar.swift       # Main app entry point
+│   └── Lockkeeper/
+│       ├── Lockkeeper.swift          # Main app entry point
 │       ├── Models.swift              # Data models for PRs
 │       ├── GitHubCLI.swift           # Reads the token from the gh CLI
 │       ├── GitHubService.swift       # Fetches review requests from GitHub
 │       └── MenuBarController.swift   # Menu bar UI logic
 ├── Tests/
-│   └── GitHubMenuBarTests/
+│   └── LockkeeperTests/
 │       ├── ModelsTests.swift         # Unit tests for models
 │       ├── AppSettingsTests.swift    # Unit tests for settings
 │       ├── GitHubServiceTests.swift  # Tests for fetching review requests
 │       └── IntegrationTests.swift    # Integration tests
 ├── icons/
-│   ├── GithubMenuBar.icon/    # Source Liquid Glass icon (requires Xcode)
+│   ├── Lockkeeper.icon/       # Source Liquid Glass icon (requires Xcode)
 │   └── AppIcon.png            # Exported PNG for CI builds
 ├── scripts/
 │   └── build_release.sh       # Build and package script
@@ -293,12 +295,12 @@ GitHubMenuBar/
 The app uses Apple's new Liquid Glass icon format (`.icon`), but since this project is built with Swift Package Manager (not Xcode), we can't use the `.icon` format directly in CI/CD pipelines.
 
 **Current Workflow:**
-1. **Source**: `icons/GithubMenuBar.icon/` - The original Liquid Glass icon created with [Icon Composer](https://developer.apple.com/icon-composer/)
+1. **Source**: `icons/Lockkeeper.icon/` - The original Liquid Glass icon created with [Icon Composer](https://developer.apple.com/icon-composer/)
 2. **Build-ready**: `icons/AppIcon.png` - A 1024x1024 PNG export of the icon
 3. **CI/CD**: The build script (`scripts/build_release.sh`) automatically generates an `.icns` file from the PNG using native macOS tools (`sips` and `iconutil`)
 
 **To update the app icon:**
-1. Edit the icon in Icon Composer (opens `icons/GithubMenuBar.icon/`)
+1. Edit the icon in Icon Composer (opens `icons/Lockkeeper.icon/`)
 2. Export a new 1024x1024 PNG as `icons/AppIcon.png`
 3. Commit both files to the repository
 4. The build script will automatically generate the `.icns` file

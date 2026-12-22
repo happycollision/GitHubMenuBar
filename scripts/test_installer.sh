@@ -65,7 +65,7 @@ fi
 # Test 1: --help flag
 print_test "Help flag displays usage"
 OUTPUT=$(bash "$INSTALLER_PATH" --help 2>&1) || true
-if echo "$OUTPUT" | grep -q "GitHubMenuBar Installer" && \
+if echo "$OUTPUT" | grep -q "Lockkeeper Installer" && \
    echo "$OUTPUT" | grep -q "Usage:.*OPTIONS" && \
    echo "$OUTPUT" | grep -q "\-\-version" && \
    echo "$OUTPUT" | grep -q "\-\-yolo" && \
@@ -96,7 +96,7 @@ print_test "List versions skips requirements check"
 # Reuse previous output to avoid extra API call
 OUTPUT="$ALL_VERSIONS_OUTPUT"
 if ! echo "$OUTPUT" | grep -q "Checking system requirements" && \
-   ! echo "$OUTPUT" | grep -q "GitHubMenuBar Installer" && \
+   ! echo "$OUTPUT" | grep -q "Lockkeeper Installer" && \
    ! echo "$OUTPUT" | grep -q "macOS version:"; then
   print_pass "Requirements check properly skipped"
 else

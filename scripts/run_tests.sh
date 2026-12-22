@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# GitHubMenuBar Test Script
+# Lockkeeper Test Script
 # Runs all tests including unit tests and installer tests
 
 set -e  # Exit on error

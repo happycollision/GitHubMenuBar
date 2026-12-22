@@ -1,5 +1,5 @@
 import XCTest
-@testable import GitHubMenuBar
+@testable import Lockkeeper
 
 @MainActor
 final class AppSettingsTests: XCTestCase {

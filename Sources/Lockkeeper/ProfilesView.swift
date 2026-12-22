@@ -224,7 +224,7 @@ struct ProfilesView: View {
     private func exportAllProfiles() {
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.json]
-        savePanel.nameFieldStringValue = "GitHubMenuBar-Profiles-\(formattedDate()).json"
+        savePanel.nameFieldStringValue = "Lockkeeper-Profiles-\(formattedDate()).json"
         savePanel.title = "Export All Profiles"
         savePanel.message = "Choose where to save all profiles"
 

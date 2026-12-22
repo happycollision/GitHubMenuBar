@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# GitHubMenuBar Release Build Script
+# Lockkeeper Release Build Script
 # Builds a distributable .app bundle and creates a ZIP file
 
 set -e  # Exit on error
 
 # Configuration
-APP_NAME="GitHubMenuBar"
+APP_NAME="Lockkeeper"
 BUNDLE_ID="com.github.menubar"
 BUILD_DIR=".build/release"
 OUTPUT_DIR="dist"
@@ -45,7 +45,7 @@ echo "🎨 Generating app icon from PNG..."
 ICON_PNG="icons/AppIcon.png"
 if [ -f "${ICON_PNG}" ]; then
     # Create iconset directory
-    ICONSET_DIR="/tmp/GitHubMenuBar.iconset"
+    ICONSET_DIR="/tmp/Lockkeeper.iconset"
     rm -rf "${ICONSET_DIR}"
     mkdir -p "${ICONSET_DIR}"
 
@@ -77,12 +77,12 @@ else
 fi
 
 # Compile Liquid Glass icon bundle for macOS Tahoe
-LIQUID_ICON="icons/GithubMenuBar.icon"
+LIQUID_ICON="icons/Lockkeeper.icon"
 if [ -d "${LIQUID_ICON}" ]; then
     echo "🎨 Compiling Liquid Glass icon..."
     if xcrun --find actool > /dev/null 2>&1; then
         xcrun actool "${LIQUID_ICON}" \
-            --app-icon GithubMenuBar \
+            --app-icon Lockkeeper \
             --compile "${APP_BUNDLE}/Contents/Resources" \
             --platform macosx \
             --target-device mac \

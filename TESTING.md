@@ -1,6 +1,6 @@
 # Testing Guide
 
-This document describes the testing infrastructure for GitHub Menu Bar.
+This document describes the testing infrastructure for Lockkeeper.
 
 ## Overview
 
@@ -48,7 +48,7 @@ swift build --build-tests
 
 ```
 Tests/
-└── GitHubMenuBarTests/
+└── LockkeeperTests/
     ├── ModelsTests.swift           # Tests for Models, enums, data structures
     ├── AppSettingsTests.swift      # Tests for settings and persistence
     ├── GitHubServiceTests.swift    # Tests for fetching review requests from GitHub
@@ -172,7 +172,7 @@ The automated tests use mocked data, but you can manually test with real GitHub 
 ```bash
 # Build and run the app
 swift build
-.build/debug/GitHubMenuBar
+.build/debug/Lockkeeper
 ```
 
 The app will fetch your actual PR review requests and you can verify:
@@ -201,7 +201,7 @@ When tests are detected:
 
 ```swift
 import XCTest
-@testable import GitHubMenuBar
+@testable import Lockkeeper
 
 @MainActor
 final class MyTests: XCTestCase {
@@ -244,7 +244,7 @@ The project includes `swift-snapshot-testing` for visual regression testing.
 
 ```swift
 import SnapshotTesting
-@testable import GitHubMenuBar
+@testable import Lockkeeper
 
 func testMenuAppearance() {
     let view = createMenuView()
